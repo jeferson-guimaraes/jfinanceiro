@@ -2,6 +2,7 @@
 import ConfirmarExclusaoModal from '@/components/modals/ConfirmarExclusaoModal.vue';
 import PagamentoParcelaModal from '@/components/modals/PagamentoParcelaModal.vue';
 import PagamentoMassaModal from '@/components/modals/PagamentoMassaModal.vue';
+import EnviarSaldoModal from '@/components/modals/EnviarSaldoModal.vue';
 import DetalhesMovimentacaoModal from '@/components/modals/DetalhesMovimentacaoModal.vue';
 import TabelaMovimentacoes from '@/components/movimentacoes/TabelaMovimentacoes.vue';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -11,13 +12,14 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import TotalCard from '@/components/movimentacoes/ValorCard.vue';
 import AppLayout from '@/layouts/AppLayout.vue';
 import movimentacoesRoutes from '@/routes/movimentacoes';
-import type { BreadcrumbItem, Movimentacao, ParcelaComMovimentacao, Paginated } from '@/types';
+import type { BreadcrumbItem, EnvioDeSaldo, Movimentacao, ParcelaComMovimentacao, Paginated } from '@/types';
 import { Head, router, Link, usePage } from '@inertiajs/vue3';
-import { Check, Hourglass, Wallet, X, Plus, ArrowUp, ArrowDown, CircleDollarSign } from 'lucide-vue-next';
+import { CalendarArrowDown, CalendarArrowUp, Check, Hourglass, Wallet, X, Plus, ArrowUp, ArrowDown, CircleDollarSign } from 'lucide-vue-next';
 import MovimentacoesMobileList from '@/components/movimentacoes/MovimentacoesMobileList.vue';
 import FiltroSituacaoParcelas, { type SituacaoParcelas } from '@/components/movimentacoes/FiltroSituacaoParcelas.vue';
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import isValidDate from '@/utils/validaData';
+import { formataDinheiroBRL } from '@/utils/formataDinheiro';
 import { Button } from '@/components/ui/button';
 import { useMovimentacoesSelecionadas } from '@/composables/useMovimentacoesSelecionadas';
 import {
@@ -54,6 +56,8 @@ const props = defineProps<{
     pago: number;
     pendente: number;
   };
+  envioDeSaldo: EnvioDeSaldo | null;
+  envioDoMesAnterior: EnvioDeSaldo | null;
   filters: {
     busca: string;
     data_inicio: string;
@@ -283,6 +287,16 @@ function handlePagamentoSucesso() {
   selectedMovimentacoes.value = [];
   tabelaKey.value++; // Força a re-renderização total dos componentes de lista
 }
+
+const isModalEnvioSaldoAberto = ref(false);
+const envioSelecionado = ref<EnvioDeSaldo | null>(null);
+
+function abrirEnvioDeSaldo(envio: EnvioDeSaldo) {
+  envioSelecionado.value = envio;
+  isModalEnvioSaldoAberto.value = true;
+}
+
+const nomeDoMes = (mesPorExtenso: string) => mesPorExtenso.split(' de ')[0];
 
 const tabelaKey = ref(0);
 const isModalExclusaoMassaAberto = ref(false);
@@ -621,6 +635,25 @@ const getPageUrl = (page: number | string) => {
                     <TotalCard :icon="ArrowDown" title="Despesas" :value="totalDespesas" icon-classes="text-red-600" />
                     <TotalCard :icon="Wallet" title="Saldo" :value="totalDisponivel" 
                       :valueColorClass="totalDisponivel >= 0 ? 'text-green-600' : 'text-red-600'" />
+
+                    <!-- Envio de saldo: sempre lado a lado; em telas estreitas o texto quebra em duas linhas -->
+                    <div v-if="envioDoMesAnterior || envioDeSaldo" class="col-span-3 flex gap-2">
+                      <!-- Saldo do mês anterior ainda não trazido (só no mês atual) -->
+                      <Button v-if="envioDoMesAnterior" variant="outline" size="sm" class="h-auto min-h-9 min-w-0 flex-1 px-2 py-1.5 text-xs leading-tight whitespace-normal"
+                        :aria-label="`Trazer o saldo de ${formataDinheiroBRL(envioDoMesAnterior.valor)} de ${envioDoMesAnterior.origem} para ${envioDoMesAnterior.destino}`"
+                        @click="abrirEnvioDeSaldo(envioDoMesAnterior)">
+                        <CalendarArrowDown class="h-4 w-4 shrink-0" />
+                        <span>Trazer {{ formataDinheiroBRL(envioDoMesAnterior.valor) }} de {{ nomeDoMes(envioDoMesAnterior.origem) }}</span>
+                      </Button>
+
+                      <!-- Saldo do mês exibido para o mês seguinte -->
+                      <Button v-if="envioDeSaldo" variant="outline" size="sm" class="h-auto min-h-9 min-w-0 flex-1 px-2 py-1.5 text-xs leading-tight whitespace-normal"
+                        :aria-label="`Enviar o saldo de ${formataDinheiroBRL(envioDeSaldo.valor)} de ${envioDeSaldo.origem} para ${envioDeSaldo.destino}`"
+                        @click="abrirEnvioDeSaldo(envioDeSaldo)">
+                        <CalendarArrowUp class="h-4 w-4 shrink-0" />
+                        <span>Enviar {{ formataDinheiroBRL(envioDeSaldo.valor) }} para {{ nomeDoMes(envioDeSaldo.destino) }}</span>
+                      </Button>
+                    </div>
                   </template>
 
                   <!-- Caso simples (ganho/gasto) -->
@@ -757,6 +790,8 @@ const getPageUrl = (page: number | string) => {
       :movimentacoes="movimentacoesParaPagarMassa" 
       @success="handlePagamentoSucesso" 
     />
+
+    <EnviarSaldoModal v-model:open="isModalEnvioSaldoAberto" :envio="envioSelecionado" />
 
     <!-- Floating Action Button para Telas Pequenas -->
     <div v-if="isMediumScreen" class="fixed bottom-4 right-4 z-50">
