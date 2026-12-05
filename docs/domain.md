@@ -67,6 +67,27 @@ Resta pagar =
 -
 (soma de parcelas pagas)
 
+### Saldo do mês
+
+Saldo do mês =
+
+(soma de GANHO do mês)
+-
+(soma de GASTO do mês)
+
+GASTO_FUTURO e parcelas não entram.
+
+### Envio de saldo para o próximo mês
+
+- Só saldo positivo pode ser enviado
+- O envio é um par de movimentações comuns de mesmo valor:
+  - GASTO no último dia do mês de origem
+  - GANHO no dia 1 do mês seguinte
+- Ambas usam a categoria "Outros" do tipo
+- O saldo do mês de origem zera; o saldo acumulado não muda
+- O par não tem vínculo no banco: os dois lançamentos aparecem nos totais de ganhos e gastos
+- O valor é sempre calculado no backend
+
 ---
 
 ## Regra de exibição

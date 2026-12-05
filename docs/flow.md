@@ -44,6 +44,25 @@
 
 ---
 
+## Enviar saldo para o próximo mês
+
+1. Na aba Todos, com um mês inteiro exibido (sem busca e sem "todo o histórico"), a tela oferece:
+   - enviar o saldo positivo do mês exibido para o mês seguinte
+   - no mês atual, trazer o saldo positivo do mês anterior
+
+2. Usuário confirma no modal
+
+3. Backend (numa transação, com a linha do usuário travada):
+   - recalcula o saldo do mês
+   - cria um GASTO no último dia do mês de origem ("Saldo enviado para ...")
+   - cria um GANHO de mesmo valor no dia 1 do mês seguinte ("Saldo recebido de ...")
+
+Recusas: mês futuro, saldo zerado ou negativo, saldo acima do valor máximo, falta da categoria "Outros".
+
+Para desfazer, o usuário exclui os dois lançamentos.
+
+---
+
 ## Listagem
 
 Abas:

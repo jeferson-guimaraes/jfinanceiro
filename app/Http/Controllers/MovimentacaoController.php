@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Requests\Movimentacoes\EnviarSaldoRequest;
 use App\Http\Requests\Movimentacoes\PagarParcelaRequest;
 use App\Http\Requests\Movimentacoes\PagarParcelasMassaRequest;
 use App\Http\Requests\Movimentacoes\StoreMovimentacaoRequest;
@@ -146,5 +147,21 @@ class MovimentacaoController extends Controller
         $movimentacaoService->pagarParcelasMassa($request->validated('movimentacao_ids'), $request->validated());
 
         return redirect()->back()->with('success', 'Pagamentos realizados com sucesso!');
+    }
+
+    /**
+     * Envia o saldo de um mês para o mês seguinte.
+     *
+     * @param  EnviarSaldoRequest  $request  Requisição validada com o mês (`mes`) e o ano (`ano`) de origem.
+     * @param  MovimentacaoService  $movimentacaoService  Serviço que calcula o saldo e lança as movimentações.
+     * @return RedirectResponse Volta à tela anterior com a mensagem de sucesso.
+     *
+     * @throws \App\Exceptions\MovimentacaoInvalidaException Quando o envio é recusado por regra de domínio (exibida como erro na tela).
+     */
+    public function enviarSaldo(EnviarSaldoRequest $request, MovimentacaoService $movimentacaoService): RedirectResponse
+    {
+        $envio = $movimentacaoService->enviarSaldoParaProximoMes(Auth::id(), $request->integer('mes'), $request->integer('ano'));
+
+        return redirect()->back()->with('success', $envio['mensagem']);
     }
 }

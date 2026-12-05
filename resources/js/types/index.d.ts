@@ -106,3 +106,17 @@ export interface Parcela {
 export interface ParcelaComMovimentacao extends Parcela {
     movimentacao: Movimentacao;
 }
+
+/**
+ * Envio do saldo de um mês para o seguinte, como a listagem de movimentações o oferece.
+ * `origem` e `destino` são os meses por extenso ("novembro de 2026"); as datas vêm em AAAA-MM-DD.
+ */
+export interface EnvioDeSaldo {
+    mes: number;
+    ano: number;
+    valor: number;
+    origem: string;
+    destino: string;
+    data_saida: string;
+    data_entrada: string;
+}
