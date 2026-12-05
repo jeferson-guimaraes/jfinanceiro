@@ -8,6 +8,7 @@ use App\Exceptions\MovimentacaoInvalidaException;
 use App\Models\Categoria;
 use App\Models\Movimentacao;
 use App\Models\Parcela;
+use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Pagination\LengthAwarePaginator;
@@ -30,6 +31,16 @@ class MovimentacaoService
     private const VALOR_MAXIMO = 99999999.99;
 
     /**
+     * Início da descrição do GASTO que tira o saldo do mês de origem (seguido do mês de destino).
+     */
+    public const DESCRICAO_SALDO_ENVIADO = 'Saldo enviado para ';
+
+    /**
+     * Início da descrição do GANHO que leva o saldo ao mês de destino (seguido do mês de origem).
+     */
+    public const DESCRICAO_SALDO_RECEBIDO = 'Saldo recebido de ';
+
+    /**
      * Obtém os dados necessários para a criação de uma movimentação.
      * Inclui categorias de ganhos, gastos e gastos futuros e a categoria padrão ("Outros") de cada tipo.
      *
@@ -37,14 +48,7 @@ class MovimentacaoService
      */
     public function getCreateMovimentacaoData(): array
     {
-        $user = Auth::user();
-
-        $categorias = Categoria::where(function ($query) use ($user) {
-            $query->where('user_id', $user->id)
-                ->orWhereNull('user_id');
-        })
-            ->orderBy('nome')
-            ->get();
+        $categorias = $this->categoriasDisponiveis(Auth::id());
 
         return [
             'categoriasGanhos' => $categorias->where('tipo', TipoMovimentacaoEnum::GANHO->value)->values(),
@@ -54,6 +58,23 @@ class MovimentacaoService
                 ->mapWithKeys(fn (TipoMovimentacaoEnum $tipo) => [$tipo->value => $this->categoriaPadraoId($categorias, $tipo)])
                 ->all(),
         ];
+    }
+
+    /**
+     * Categorias que o usuário pode usar: as dele e as globais, em ordem alfabética.
+     *
+     * @param  int  $userId  ID do usuário.
+     * @return Collection<int, Categoria> Categorias do usuário e globais, de todos os tipos.
+     */
+    private function categoriasDisponiveis(int $userId): Collection
+    {
+        return Categoria::query()
+            ->where(function (Builder $query) use ($userId) {
+                $query->where('user_id', $userId)
+                    ->orWhereNull('user_id');
+            })
+            ->orderBy('nome')
+            ->get();
     }
 
     /**
@@ -73,7 +94,10 @@ class MovimentacaoService
     /**
      * Busca movimentações (ganhos e gastos) e parcelas futuras com base em parâmetros da requisição.
      *
-     * @return array{movimentacoes: LengthAwarePaginator|null, parcelasFuturas: LengthAwarePaginator|null, totais: array, filters: array}
+     * `envioDeSaldo` e `envioDoMesAnterior` dizem à tela se ela deve oferecer o envio do saldo do mês
+     * exibido para o seguinte e o do mês anterior para o exibido (este só quando o exibido é o mês atual).
+     *
+     * @return array{movimentacoes: LengthAwarePaginator|null, parcelasFuturas: LengthAwarePaginator|null, totais: array, envioDeSaldo: array|null, envioDoMesAnterior: array|null, filters: array}
      */
     public function getMovimentacoes(): array
     {
@@ -117,10 +141,15 @@ class MovimentacaoService
                 break;
         }
 
+        $mesExibido = $this->mesInteiroExibido($tipo);
+        $mesAnterior = $mesExibido?->isSameMonth(Carbon::now()) ? $mesExibido->copy()->subMonthNoOverflow() : null;
+
         return [
             'movimentacoes' => $ganhosGastos,
             'parcelasFuturas' => $parcelasFuturas,
             'totais' => $totais,
+            'envioDeSaldo' => $mesExibido ? $this->envioDeSaldoDisponivel($mesExibido, round($totais['total'], 2)) : null,
+            'envioDoMesAnterior' => $mesAnterior ? $this->envioDeSaldoDisponivel($mesAnterior, $this->saldoDoMes($userId, $mesAnterior)) : null,
             'filters' => [
                 'busca' => request('busca'),
                 'data_inicio' => request('data_inicio'),
@@ -133,6 +162,180 @@ class MovimentacaoService
                 'historico' => $this->buscaEmTodoHistorico(),
             ],
         ];
+    }
+
+    /**
+     * Mês calendário que a aba "todos" está exibindo por inteiro, ou null quando a listagem não é o
+     * retrato de um único mês (outra aba, busca, todo o histórico ou período que não cobre do dia 1
+     * ao último dia do mesmo mês). Só nesse caso o total da listagem é o saldo do mês.
+     *
+     * @param  string  $tipo  Aba da listagem (todos, ganho, gasto ou gasto futuro).
+     * @return Carbon|null Primeiro dia do mês exibido, ou null quando a listagem não é um mês inteiro.
+     */
+    private function mesInteiroExibido(string $tipo): ?Carbon
+    {
+        if ($tipo !== 'todos' || $this->buscaEmTodoHistorico() || $this->palavrasDaBusca(request('busca')) !== []) {
+            return null;
+        }
+
+        $dataInicio = request('data_inicio');
+        $dataFim = request('data_fim');
+
+        if ($dataInicio || $dataFim) {
+            if (! $dataInicio || ! $dataFim) {
+                return null;
+            }
+
+            $inicio = Carbon::parse($dataInicio)->startOfDay();
+            $cobreOMes = $inicio->day === 1 && Carbon::parse($dataFim)->isSameDay($inicio->copy()->endOfMonth());
+
+            return $cobreOMes ? $inicio : null;
+        }
+
+        $mes = (int) (request('mes') ?: Carbon::now()->month);
+        $ano = (int) (request('ano') ?: Carbon::now()->year);
+
+        return $mes >= 1 && $mes <= 12 && $ano >= 1 ? Carbon::create($ano, $mes, 1) : null;
+    }
+
+    /**
+     * Dados para a tela oferecer o envio do saldo de um mês para o seguinte, ou null quando o envio
+     * seria recusado: mês futuro, saldo zerado ou negativo, ou saldo acima do valor máximo.
+     *
+     * Devolve o mês e o ano de origem, o valor a enviar, os nomes dos meses por extenso e as datas
+     * (AAAA-MM-DD) do gasto de saída e do ganho de entrada.
+     *
+     * @param  Carbon  $mes  Qualquer data dentro do mês de origem.
+     * @param  float  $saldo  Saldo do mês de origem, já arredondado em centavos.
+     * @return array{mes: int, ano: int, valor: float, origem: string, destino: string, data_saida: string, data_entrada: string}|null Dados do envio, ou null se indisponível.
+     */
+    private function envioDeSaldoDisponivel(Carbon $mes, float $saldo): ?array
+    {
+        if ($this->isMesFuturo($mes) || $saldo <= 0 || $saldo > self::VALOR_MAXIMO) {
+            return null;
+        }
+
+        $proximoMes = $mes->copy()->startOfMonth()->addMonth();
+
+        return [
+            'mes' => $mes->month,
+            'ano' => $mes->year,
+            'valor' => $saldo,
+            'origem' => $this->nomeDoMes($mes),
+            'destino' => $this->nomeDoMes($proximoMes),
+            'data_saida' => $mes->copy()->endOfMonth()->toDateString(),
+            'data_entrada' => $proximoMes->toDateString(),
+        ];
+    }
+
+    /**
+     * Saldo (ganhos menos gastos) do usuário no mês calendário, em reais com duas casas.
+     *
+     * @param  int  $userId  ID do usuário.
+     * @param  Carbon  $mes  Qualquer data dentro do mês desejado.
+     * @return float Saldo do mês; negativo quando os gastos superam os ganhos.
+     */
+    private function saldoDoMes(int $userId, Carbon $mes): float
+    {
+        $doMes = fn (): Builder => Movimentacao::doUsuario($userId)->doMes($mes->month, $mes->year);
+
+        return round((float) $doMes()->ganhos()->sum('valor') - (float) $doMes()->gastos()->sum('valor'), 2);
+    }
+
+    /**
+     * Indica se o mês ainda não começou, tomando como referência o mês atual do servidor.
+     *
+     * @param  Carbon  $mes  Qualquer data dentro do mês a verificar.
+     * @return bool True quando o mês é posterior ao mês atual.
+     */
+    private function isMesFuturo(Carbon $mes): bool
+    {
+        return $mes->copy()->startOfMonth()->greaterThan(Carbon::now()->startOfMonth());
+    }
+
+    /**
+     * Nome do mês por extenso em português, independente do idioma da aplicação.
+     *
+     * @param  Carbon  $mes  Qualquer data dentro do mês.
+     * @return string Mês e ano por extenso. Ex.: "novembro de 2026".
+     */
+    private function nomeDoMes(Carbon $mes): string
+    {
+        return $mes->copy()->locale('pt_BR')->isoFormat('MMMM [de] YYYY');
+    }
+
+    /**
+     * Leva o saldo positivo de um mês para o mês seguinte: lança um GASTO no último dia do mês e um
+     * GANHO de mesmo valor no dia 1 do mês seguinte, ambos na categoria "Outros".
+     *
+     * O saldo é recalculado aqui, com a linha do usuário travada desde o início da transação: um
+     * segundo envio simultâneo espera, encontra o saldo zerado e é recusado.
+     *
+     * @param  int  $userId  ID do usuário dono do saldo.
+     * @param  int  $mes  Mês de origem (1 a 12).
+     * @param  int  $ano  Ano de origem.
+     * @return array{gasto: Movimentacao, ganho: Movimentacao, mensagem: string} Os dois lançamentos criados e a mensagem de sucesso para o usuário.
+     *
+     * @throws MovimentacaoInvalidaException Mês futuro, sem saldo positivo, saldo acima do limite ou sem categoria "Outros".
+     */
+    public function enviarSaldoParaProximoMes(int $userId, int $mes, int $ano): array
+    {
+        $mesDeOrigem = Carbon::create($ano, $mes, 1);
+
+        if ($this->isMesFuturo($mesDeOrigem)) {
+            throw new MovimentacaoInvalidaException('Só é possível enviar o saldo do mês atual ou de meses anteriores.');
+        }
+
+        return DB::transaction(function () use ($userId, $mesDeOrigem) {
+            User::query()->whereKey($userId)->lockForUpdate()->first();
+
+            $categorias = $this->categoriasDisponiveis($userId);
+            $categoriaGasto = $this->categoriaPadraoId($categorias, TipoMovimentacaoEnum::GASTO);
+            $categoriaGanho = $this->categoriaPadraoId($categorias, TipoMovimentacaoEnum::GANHO);
+
+            if (! $categoriaGasto || ! $categoriaGanho) {
+                throw new MovimentacaoInvalidaException('Cadastre a categoria "Outros" de ganho e de gasto para enviar o saldo.');
+            }
+
+            $saldo = $this->saldoDoMes($userId, $mesDeOrigem);
+            $origem = $this->nomeDoMes($mesDeOrigem);
+
+            if ($saldo <= 0) {
+                throw new MovimentacaoInvalidaException("Não há saldo disponível em {$origem} para enviar.");
+            }
+
+            if ($saldo > self::VALOR_MAXIMO) {
+                throw new MovimentacaoInvalidaException("O saldo de {$origem} é maior que o valor máximo de uma movimentação.");
+            }
+
+            $envio = $this->envioDeSaldoDisponivel($mesDeOrigem, $saldo);
+
+            $gasto = Movimentacao::create([
+                'user_id' => $userId,
+                'categoria_id' => $categoriaGasto,
+                'data' => $envio['data_saida'],
+                'descricao' => self::DESCRICAO_SALDO_ENVIADO.$envio['destino'],
+                'valor' => $saldo,
+                'tipo' => TipoMovimentacaoEnum::GASTO->value,
+                'parcelas' => 1,
+            ]);
+
+            $ganho = Movimentacao::create([
+                'user_id' => $userId,
+                'categoria_id' => $categoriaGanho,
+                'data' => $envio['data_entrada'],
+                'descricao' => self::DESCRICAO_SALDO_RECEBIDO.$envio['origem'],
+                'valor' => $saldo,
+                'tipo' => TipoMovimentacaoEnum::GANHO->value,
+                'parcelas' => 1,
+            ]);
+
+            return [
+                'gasto' => $gasto,
+                'ganho' => $ganho,
+                'mensagem' => 'Saldo de R$ '.number_format($saldo, 2, ',', '.')." enviado para {$envio['destino']}.",
+            ];
+        });
     }
 
     /**
