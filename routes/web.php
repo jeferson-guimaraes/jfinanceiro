@@ -71,6 +71,9 @@ Route::middleware(['auth', 'verified'])->group(function () {
 
         Route::post('pagar-massa', [MovimentacaoController::class, 'pagarParcelasMassa'])
             ->name('pagarMassa');
+
+        Route::post('enviar-saldo', [MovimentacaoController::class, 'enviarSaldo'])
+            ->name('enviarSaldo');
     });
 
     Route::prefix('movimentacoes/categorias')->name('movimentacoes.categorias.')->group(function () {
